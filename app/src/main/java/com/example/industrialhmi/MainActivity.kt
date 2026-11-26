@@ -387,7 +387,8 @@ class Hmi(context: Context) : View(context) {
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private val bg = Color.rgb(190, 205, 214)
+    // Dark blue-gray industrial background
+    private val bg = Color.rgb(43, 57, 68)
     private val pane = Color.rgb(31, 44, 53)
     private val edge = Color.rgb(91, 111, 122)
     private val white = Color.rgb(235, 242, 246)
@@ -435,6 +436,9 @@ class Hmi(context: Context) : View(context) {
         p.color = bg
         canvas.drawRect(0f, 0f, 800f, 480f, p)
 
+        // Paint the right gauge face first so the left circular gauge remains
+        // visually in front wherever the two display areas approach each other.
+        drawRightArcFace(canvas, 415f, 240f, 190f)
         circularGauge(canvas, 200f, 240f, 190f)
         rightArcGauge(canvas, 415f, 240f, 190f)
 
@@ -638,6 +642,49 @@ class Hmi(context: Context) : View(context) {
             c, cx, cy + 65f,
             circularValue, teal
         )
+    }
+
+    // Dark instrument face clipped to the 120-degree right-hand gauge sector.
+    // This prevents the main background color from showing inside the arc.
+    private fun drawRightArcFace(
+        c: Canvas,
+        cx: Float,
+        cy: Float,
+        r: Float
+    ) {
+        val faceRadius = r - 9f
+        val oval = RectF(
+            cx - faceRadius, cy - faceRadius,
+            cx + faceRadius, cy + faceRadius
+        )
+
+        val face = Path().apply {
+            moveTo(cx, cy)
+            lineTo(cx, cy - faceRadius)
+            arcTo(oval, -90f, 120f)
+            close()
+        }
+
+        p.style = Paint.Style.FILL
+        p.shader = RadialGradient(
+            cx - 28f, cy - 35f, r,
+            intArrayOf(
+                Color.rgb(49, 64, 73),
+                Color.rgb(24, 36, 44),
+                Color.rgb(7, 14, 19)
+            ),
+            floatArrayOf(0f, 0.62f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        c.drawPath(face, p)
+        p.shader = null
+
+        // A restrained inner rim gives the sector a finished instrument-panel edge.
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 1.6f
+        p.color = Color.rgb(74, 94, 105)
+        c.drawArc(oval, -90f, 120f, false, p)
+        p.style = Paint.Style.FILL
     }
 
     private fun rightArcGauge(
