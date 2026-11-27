@@ -14,6 +14,14 @@ import android.hardware.usb.UsbDeviceConnection
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.widget.Toast
+import android.widget.EditText
+import android.text.InputType
+import android.app.AlertDialog
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import java.security.MessageDigest
+import java.security.SecureRandom
 import android.graphics.*
 import android.view.View
 import android.view.WindowManager
@@ -37,6 +45,24 @@ class MainActivity : Activity() {
         "com.example.industrialhmi.USB_PERMISSION"
 
     private val rxBuffer = ArrayList<Int>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var zeroSequence = 0
+    private var zeroAttempt = 0
+    @Volatile private var zeroRequestPending = false
+    private var zeroTimeoutTask: Runnable? = null
+
+    private companion object {
+        const val FRAME_TYPE_DATA = 0x01
+        const val FRAME_TYPE_COMMAND = 0x02
+        const val FRAME_TYPE_ACK = 0x03
+        const val COMMAND_ZERO_NEEDLES = 0x01
+        const val ACK_OK = 0x01
+        const val ZERO_TIMEOUT_MS = 1000L
+        const val MAX_ZERO_ATTEMPTS = 3
+        const val PREFS_NAME = "industrial_hmi_settings"
+        const val PREF_PASSWORD_HASH = "password_hash"
+        const val PREF_PASSWORD_SALT = "password_salt"
+    }
 
     private val usbReceiver = object : BroadcastReceiver() {
 
@@ -90,7 +116,9 @@ class MainActivity : Activity() {
             getSystemService(Context.USB_SERVICE) as UsbManager
 
         hmi = Hmi(this)
+        hmi.setSettingsClickListener { showPasswordDialog() }
         setContentView(hmi)
+        ensureDefaultPassword()
 
         val filter = IntentFilter().apply {
             addAction(permissionAction)
@@ -133,6 +161,196 @@ class MainActivity : Activity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
+    }
+
+    // ---------------- SETTINGS / PASSWORD ----------------
+
+    private fun ensureDefaultPassword() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains(PREF_PASSWORD_HASH) || !prefs.contains(PREF_PASSWORD_SALT)) {
+            savePassword("1234")
+        }
+    }
+
+    private fun passwordHash(password: String, salt: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(salt)
+        val hash = digest.digest(password.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(hash, Base64.NO_WRAP)
+    }
+
+    private fun savePassword(password: String) {
+        val salt = ByteArray(16)
+        SecureRandom().nextBytes(salt)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(PREF_PASSWORD_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
+            .putString(PREF_PASSWORD_HASH, passwordHash(password, salt))
+            .apply()
+    }
+
+    private fun isPasswordCorrect(password: String): Boolean {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saltText = prefs.getString(PREF_PASSWORD_SALT, null) ?: return false
+        val storedHash = prefs.getString(PREF_PASSWORD_HASH, null) ?: return false
+        val salt = Base64.decode(saltText, Base64.NO_WRAP)
+        val candidate = passwordHash(password, salt)
+        return MessageDigest.isEqual(
+            candidate.toByteArray(Charsets.UTF_8),
+            storedHash.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun showPasswordDialog() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "Enter password"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Settings Password")
+            .setMessage("Enter password to continue")
+            .setView(input)
+            .setNegativeButton("CANCEL", null)
+            .setPositiveButton("ENTER") { _, _ ->
+                if (isPasswordCorrect(input.text.toString())) {
+                    showSettingsMenu()
+                } else {
+                    showMessage("Incorrect password")
+                }
+            }
+            .show()
+    }
+
+    private fun showSettingsMenu() {
+        val options = arrayOf("Zero needles", "Change password")
+        AlertDialog.Builder(this)
+            .setTitle("SETTINGS")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> confirmZeroNeedles()
+                    1 -> showChangePasswordDialog()
+                }
+            }
+            .setNegativeButton("CLOSE", null)
+            .show()
+    }
+
+    private fun showChangePasswordDialog() {
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(24, 8, 24, 0)
+        }
+        val newPassword = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "New password"
+        }
+        val confirmPassword = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "Repeat new password"
+        }
+        container.addView(newPassword)
+        container.addView(confirmPassword)
+        AlertDialog.Builder(this)
+            .setTitle("Change password")
+            .setView(container)
+            .setNegativeButton("CANCEL", null)
+            .setPositiveButton("SAVE", null)
+            .create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val first = newPassword.text.toString()
+                        val second = confirmPassword.text.toString()
+                        if (first.length < 4) {
+                            newPassword.error = "Use at least 4 digits"
+                        } else if (first != second) {
+                            confirmPassword.error = "Passwords do not match"
+                        } else {
+                            savePassword(first)
+                            dialog.dismiss()
+                            showMessage("Password changed")
+                        }
+                    }
+                }
+                dialog.show()
+            }
+    }
+
+    private fun confirmZeroNeedles() {
+        AlertDialog.Builder(this)
+            .setTitle("Zero needles")
+            .setMessage("Send zero calibration command to the controller?")
+            .setNegativeButton("CANCEL", null)
+            .setPositiveButton("START") { _, _ -> startZeroCalibration() }
+            .show()
+    }
+
+    private fun startZeroCalibration() {
+        if (serialPort == null) {
+            showMessage("FT232 is not connected")
+            return
+        }
+        if (zeroRequestPending) return
+        zeroSequence = (zeroSequence + 1) and 0xFF
+        zeroAttempt = 0
+        zeroRequestPending = true
+        sendZeroCommandAttempt()
+    }
+
+    private fun sendZeroCommandAttempt() {
+        val port = serialPort
+        if (port == null) {
+            finishZeroCalibration(false, "USB disconnected")
+            return
+        }
+        zeroAttempt++
+        try {
+            // Command frame: AA 55, version, type, sequence, payload length,
+            // command ID, six reserved bytes, CRC-16/CCITT-FALSE.
+            val frame = IntArray(15)
+            frame[0] = 0xAA
+            frame[1] = 0x55
+            frame[2] = 0x01
+            frame[3] = FRAME_TYPE_COMMAND
+            frame[4] = zeroSequence
+            frame[5] = 0x07
+            frame[6] = COMMAND_ZERO_NEEDLES
+            val crc = crc16(frame, 2, 11)
+            frame[13] = (crc shr 8) and 0xFF
+            frame[14] = crc and 0xFF
+            port.write(ByteArray(frame.size) { frame[it].toByte() }, 1000)
+        } catch (e: Exception) {
+            finishZeroCalibration(false, "USB write error: ${e.message}")
+            return
+        }
+
+        zeroTimeoutTask?.let { mainHandler.removeCallbacks(it) }
+        zeroTimeoutTask = Runnable {
+            if (!zeroRequestPending) return@Runnable
+            if (zeroAttempt < MAX_ZERO_ATTEMPTS) {
+                sendZeroCommandAttempt()
+            } else {
+                finishZeroCalibration(false, "No controller response after 3 attempts")
+            }
+        }
+        mainHandler.postDelayed(zeroTimeoutTask!!, ZERO_TIMEOUT_MS)
+        showMessage("Zero command sent (${zeroAttempt}/$MAX_ZERO_ATTEMPTS)")
+    }
+
+    private fun handleZeroAck(sequence: Int, status: Int) {
+        if (!zeroRequestPending || sequence != zeroSequence) return
+        if (status == ACK_OK) {
+            finishZeroCalibration(true, "Needles zeroed")
+        } else {
+            finishZeroCalibration(false, "Controller rejected zero command")
+        }
+    }
+
+    private fun finishZeroCalibration(success: Boolean, message: String) {
+        zeroRequestPending = false
+        zeroTimeoutTask?.let { mainHandler.removeCallbacks(it) }
+        zeroTimeoutTask = null
+        if (success) hmi.setNeedlesZero()
+        showMessage(message)
     }
 
     // پيدا کردن FT232 و درخواست مجوز USB
@@ -284,7 +502,7 @@ class MainActivity : Activity() {
 
                 // کنترل نسخه، نوع و طول
                 if (rxBuffer[2] != 0x01 ||
-                    rxBuffer[3] != 0x01 ||
+                    (rxBuffer[3] != FRAME_TYPE_DATA && rxBuffer[3] != FRAME_TYPE_ACK) ||
                     rxBuffer[5] != 0x07) {
 
                     rxBuffer.removeAt(0)
@@ -303,6 +521,13 @@ class MainActivity : Activity() {
 
                 if (calculatedCrc != receivedCrc) {
                     rxBuffer.removeAt(0)
+                    continue
+                }
+
+                // پاسخ ACK فرمان صفر کردن عقربه ها
+                if (frame[3] == FRAME_TYPE_ACK) {
+                    handleZeroAck(frame[4], frame[6])
+                    repeat(15) { rxBuffer.removeAt(0) }
                     continue
                 }
 
@@ -398,6 +623,17 @@ class Hmi(context: Context) : View(context) {
     private val dark = Color.rgb(7, 13, 18)
 
     @Volatile private var usbConnected = false
+    private var settingsClickListener: (() -> Unit)? = null
+
+    fun setSettingsClickListener(listener: () -> Unit) {
+        settingsClickListener = listener
+    }
+
+    fun setNeedlesZero() {
+        circularValue = 0f
+        arcValue = 0f
+        postInvalidate()
+    }
 
     fun setUsbConnected(connected: Boolean) {
         usbConnected = connected
@@ -416,7 +652,7 @@ class Hmi(context: Context) : View(context) {
         foam: Int
     ) {
         circularValue = heading.coerceIn(0f, 360f)
-        arcValue = vertical.coerceIn(-90f, 90f)
+        arcValue = vertical.coerceIn(-50f, 50f)
         waterLevel = water.coerceIn(0, 100).toFloat()
         foamLevel = foam.coerceIn(0, 100).toFloat()
 
@@ -444,8 +680,43 @@ class Hmi(context: Context) : View(context) {
 
         drawLevelColumns(canvas)
         drawConnectionStatus(canvas)
+        drawSettingsButton(canvas)
 
         canvas.restore()
+    }
+
+    private fun drawSettingsButton(c: Canvas) {
+        val rect = RectF(350f, 426f, 480f, 466f)
+        p.style = Paint.Style.FILL
+        p.shader = LinearGradient(
+            rect.left, rect.top, rect.left, rect.bottom,
+            intArrayOf(Color.rgb(73, 96, 108), Color.rgb(28, 43, 52)),
+            null, Shader.TileMode.CLAMP
+        )
+        c.drawRoundRect(rect, 8f, 8f, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 1.5f
+        p.color = Color.rgb(135, 158, 169)
+        c.drawRoundRect(rect, 8f, 8f, p)
+        p.style = Paint.Style.FILL
+        p.color = white
+        p.textSize = 16f
+        p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        p.textAlign = Paint.Align.CENTER
+        c.drawText("SETTINGS", rect.centerX(), rect.centerY() + 5f, p)
+    }
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.action == android.view.MotionEvent.ACTION_UP) {
+            val x = event.x * 800f / width
+            val y = event.y * 480f / height
+            if (x in 350f..480f && y in 426f..466f) {
+                settingsClickListener?.invoke()
+                return true
+            }
+        }
+        return true
     }
 
     private fun drawConnectionStatus(c: Canvas) {
@@ -661,7 +932,7 @@ class Hmi(context: Context) : View(context) {
         val face = Path().apply {
             moveTo(cx, cy)
             lineTo(cx, cy - faceRadius)
-            arcTo(oval, -90f, 120f)
+            arcTo(oval, -150f, 120f)
             close()
         }
 
@@ -683,7 +954,36 @@ class Hmi(context: Context) : View(context) {
         p.style = Paint.Style.STROKE
         p.strokeWidth = 1.6f
         p.color = Color.rgb(74, 94, 105)
-        c.drawArc(oval, -90f, 120f, false, p)
+        c.drawArc(oval, -150f, 120f, false, p)
+        p.style = Paint.Style.FILL
+    }
+
+    private fun drawRightArcTicks(c: Canvas, cx: Float, cy: Float, r: Float) {
+        // Ten-degree clear gaps at both ends; visible scale runs from -50 to +50.
+        for (value in -50..50 step 10) {
+            val angle = Math.toRadians((-90f + value).toDouble())
+            val outerR = r - 22f
+            val innerR = r - 43f
+            val x1 = cx + cos(angle).toFloat() * outerR
+            val y1 = cy + sin(angle).toFloat() * outerR
+            val x2 = cx + cos(angle).toFloat() * innerR
+            val y2 = cy + sin(angle).toFloat() * innerR
+            p.style = Paint.Style.STROKE
+            p.color = white
+            p.strokeWidth = 2.7f
+            c.drawLine(x1, y1, x2, y2, p)
+
+            val labelR = r - 62f
+            val tx = cx + cos(angle).toFloat() * labelR
+            val ty = cy + sin(angle).toFloat() * labelR
+            p.style = Paint.Style.FILL
+            p.color = white
+            p.textSize = 15f
+            p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            p.textAlign = Paint.Align.CENTER
+            val label = if (value > 0) "+$value" else value.toString()
+            c.drawText(label, tx, ty + 5f, p)
+        }
         p.style = Paint.Style.FILL
     }
 
@@ -693,14 +993,13 @@ class Hmi(context: Context) : View(context) {
         cy: Float,
         r: Float
     ) {
-        draw3DBezel(c, cx, cy, r, -90f, 120f)
+        draw3DBezel(c, cx, cy, r, -150f, 120f)
 
-        drawTicks(c, cx, cy, r, 90, -30, 10)
+        drawRightArcTicks(c, cx, cy, r)
 
-        // اين قوس از +90 تا -30 درجه نمايش داده مي شود
-        val needleDegree = arcValue.coerceIn(-30f, 90f)
-
-        val angle = Math.toRadians(-needleDegree.toDouble())
+        // صفر در بالاترين نقطه؛ مثبت در راست و منفي در چپ
+        val needleDegree = arcValue.coerceIn(-50f, 50f)
+        val angle = Math.toRadians((-90f + needleDegree).toDouble())
         // Keep the pointer tip clearly inside the scale numbers.
         val needleLength = r - 92f
 
@@ -722,7 +1021,7 @@ class Hmi(context: Context) : View(context) {
         c.drawCircle(cx, cy, 5f, p)
 
         drawDigitalValue(
-            c, cx, cy + 100f,
+            c, cx, cy + 65f,
             arcValue, blue
         )
     }
@@ -738,8 +1037,8 @@ class Hmi(context: Context) : View(context) {
         p.color = dark
 
         c.drawRoundRect(
-            cx - 48f, cy - 23f,
-            cx + 48f, cy + 23f,
+            cx - 42f, cy - 23f,
+            cx + 42f, cy + 23f,
             7f, 7f, p
         )
 
@@ -748,8 +1047,8 @@ class Hmi(context: Context) : View(context) {
         p.color = edge
 
         c.drawRoundRect(
-            cx - 48f, cy - 23f,
-            cx + 48f, cy + 23f,
+            cx - 42f, cy - 23f,
+            cx + 42f, cy + 23f,
             7f, 7f, p
         )
 
