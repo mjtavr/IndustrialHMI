@@ -703,7 +703,7 @@ class Hmi(context: Context) : View(context) {
         p.color = white
         p.textSize = 16f
         p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        p.textAlign = Paint.Align.Cورود
+        p.textAlign = Paint.Align.CENTER
         c.drawText("تنظیمات", rect.centerX(), rect.centerY() + 5f, p)
     }
 
@@ -844,7 +844,7 @@ class Hmi(context: Context) : View(context) {
                     "sans-serif",
                     Typeface.BOLD
                 )
-                p.textAlign = Paint.Align.Cورود
+                p.textAlign = Paint.Align.CENTER
 
                 val label =
                     if (degree > 0) "+$degree" else "$degree"
@@ -855,37 +855,6 @@ class Hmi(context: Context) : View(context) {
             degree -= step
         }
 
-        p.style = Paint.Style.FILL
-    }
-
-    // کمان چپ: صفر در بالا، مثبت سمت راست، منفی سمت چپ؛ ۱۰ درجه فاصله از پایین
-    private fun drawLeftArcTicks(c: Canvas, cx: Float, cy: Float, r: Float) {
-        for (value in -170..170 step 10) {
-            val angle = Math.toRadians((-90f + value).toDouble())
-            val outerR = r - 22f
-            val major = value % 30 == 0
-            val innerR = if (major) r - 43f else r - 32f
-            val x1 = cx + cos(angle).toFloat() * outerR
-            val y1 = cy + sin(angle).toFloat() * outerR
-            val x2 = cx + cos(angle).toFloat() * innerR
-            val y2 = cy + sin(angle).toFloat() * innerR
-            p.style = Paint.Style.STROKE
-            p.color = if (major) white else mute
-            p.strokeWidth = if (major) 2.7f else 1.4f
-            c.drawLine(x1, y1, x2, y2, p)
-            if (major) {
-                val labelR = r - 62f
-                val tx = cx + cos(angle).toFloat() * labelR
-                val ty = cy + sin(angle).toFloat() * labelR
-                p.style = Paint.Style.FILL
-                p.color = white
-                p.textSize = 15f
-                p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                p.textAlign = Paint.Align.CENTER
-                val label = if (value > 0) "+$value" else value.toString()
-                c.drawText(label, tx, ty + 5f, p)
-            }
-        }
         p.style = Paint.Style.FILL
     }
 
@@ -1040,7 +1009,7 @@ class Hmi(context: Context) : View(context) {
             p.color = white
             p.textSize = 15f
             p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            p.textAlign = Paint.Align.Cورود
+            p.textAlign = Paint.Align.CENTER
             val label = if (value > 0) "+$value" else value.toString()
             c.drawText(label, tx, ty + 5f, p)
         }
@@ -1119,7 +1088,7 @@ class Hmi(context: Context) : View(context) {
             "sans-serif",
             Typeface.BOLD
         )
-        p.textAlign = Paint.Align.Cورود
+        p.textAlign = Paint.Align.CENTER
 
         c.drawText(value.toInt().toString(), cx, cy + 8f, p)
     }
@@ -1197,7 +1166,7 @@ class Hmi(context: Context) : View(context) {
                 "sans-serif",
                 Typeface.BOLD
             )
-            p.textAlign = Paint.Align.Cورود
+            p.textAlign = Paint.Align.CENTER
 
             c.drawText(label, centerX, y + 4f, p)
         }
@@ -1205,7 +1174,7 @@ class Hmi(context: Context) : View(context) {
         p.style = Paint.Style.FILL
         p.color = blue
         p.textSize = 14f
-        p.textAlign = Paint.Align.Cورود
+        p.textAlign = Paint.Align.CENTER
         p.typeface = Typeface.create(
             "sans-serif",
             Typeface.BOLD
