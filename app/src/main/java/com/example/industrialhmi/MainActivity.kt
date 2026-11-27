@@ -163,7 +163,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------------- SETTINGS / PASSWORD ----------------
+    // ---------------- تنظیمات / PASSWORD ----------------
 
     private fun ensureDefaultPassword() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -204,34 +204,34 @@ class MainActivity : Activity() {
     private fun showPasswordDialog() {
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            hint = "Enter password"
+            hint = "رمز عبور"
         }
         AlertDialog.Builder(this)
-            .setTitle("Settings Password")
-            .setMessage("Enter password to continue")
+            .setTitle("رمز ورود تنظیمات")
+            .setMessage("برای ورود به تنظیمات رمز را وارد کنید")
             .setView(input)
-            .setNegativeButton("CANCEL", null)
-            .setPositiveButton("ENTER") { _, _ ->
+            .setNegativeButton("لغو", null)
+            .setPositiveButton("ورود") { _, _ ->
                 if (isPasswordCorrect(input.text.toString())) {
                     showSettingsMenu()
                 } else {
-                    showMessage("Incorrect password")
+                    showMessage("رمز عبور اشتباه است")
                 }
             }
             .show()
     }
 
     private fun showSettingsMenu() {
-        val options = arrayOf("Zero needles", "Change password")
+        val options = arrayOf("صفر کردن عقربه‌ها", "تغییر رمز عبور")
         AlertDialog.Builder(this)
-            .setTitle("SETTINGS")
+            .setTitle("تنظیمات")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> confirmZeroNeedles()
                     1 -> showChangePasswordDialog()
                 }
             }
-            .setNegativeButton("CLOSE", null)
+            .setNegativeButton("بستن", null)
             .show()
     }
 
@@ -242,32 +242,32 @@ class MainActivity : Activity() {
         }
         val newPassword = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            hint = "New password"
+            hint = "رمز جدید"
         }
         val confirmPassword = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            hint = "Repeat new password"
+            hint = "تکرار رمز جدید"
         }
         container.addView(newPassword)
         container.addView(confirmPassword)
         AlertDialog.Builder(this)
-            .setTitle("Change password")
+            .setTitle("تغییر رمز عبور")
             .setView(container)
-            .setNegativeButton("CANCEL", null)
-            .setPositiveButton("SAVE", null)
+            .setNegativeButton("لغو", null)
+            .setPositiveButton("ذخیره", null)
             .create().also { dialog ->
                 dialog.setOnShowListener {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         val first = newPassword.text.toString()
                         val second = confirmPassword.text.toString()
                         if (first.length < 4) {
-                            newPassword.error = "Use at least 4 digits"
+                            newPassword.error = "رمز باید حداقل ۴ رقم باشد"
                         } else if (first != second) {
-                            confirmPassword.error = "Passwords do not match"
+                            confirmPassword.error = "رمزها یکسان نیستند"
                         } else {
                             savePassword(first)
                             dialog.dismiss()
-                            showMessage("Password changed")
+                            showMessage("رمز عبور تغییر کرد")
                         }
                     }
                 }
@@ -277,16 +277,16 @@ class MainActivity : Activity() {
 
     private fun confirmZeroNeedles() {
         AlertDialog.Builder(this)
-            .setTitle("Zero needles")
-            .setMessage("Send zero calibration command to the controller?")
-            .setNegativeButton("CANCEL", null)
-            .setPositiveButton("START") { _, _ -> startZeroCalibration() }
+            .setTitle("صفر کردن عقربه‌ها")
+            .setMessage("فرمان صفر کردن عقربه‌ها به میکروکنترلر ارسال شود؟")
+            .setNegativeButton("لغو", null)
+            .setPositiveButton("شروع") { _, _ -> startZeroCalibration() }
             .show()
     }
 
     private fun startZeroCalibration() {
         if (serialPort == null) {
-            showMessage("FT232 is not connected")
+            showMessage("ارتباط FT232 برقرار نیست")
             return
         }
         if (zeroRequestPending) return
@@ -299,7 +299,7 @@ class MainActivity : Activity() {
     private fun sendZeroCommandAttempt() {
         val port = serialPort
         if (port == null) {
-            finishZeroCalibration(false, "USB disconnected")
+            finishZeroCalibration(false, "ارتباط USB قطع است")
             return
         }
         zeroAttempt++
@@ -329,7 +329,7 @@ class MainActivity : Activity() {
             if (zeroAttempt < MAX_ZERO_ATTEMPTS) {
                 sendZeroCommandAttempt()
             } else {
-                finishZeroCalibration(false, "No controller response after 3 attempts")
+                finishZeroCalibration(false, "پس از ۳ تلاش پاسخی از میکرو دریافت نشد")
             }
         }
         mainHandler.postDelayed(zeroTimeoutTask!!, ZERO_TIMEOUT_MS)
@@ -339,9 +339,9 @@ class MainActivity : Activity() {
     private fun handleZeroAck(sequence: Int, status: Int) {
         if (!zeroRequestPending || sequence != zeroSequence) return
         if (status == ACK_OK) {
-            finishZeroCalibration(true, "Needles zeroed")
+            finishZeroCalibration(true, "عقربه‌ها صفر شدند")
         } else {
-            finishZeroCalibration(false, "Controller rejected zero command")
+            finishZeroCalibration(false, "میکروکنترلر فرمان صفر را رد کرد")
         }
     }
 
@@ -411,7 +411,7 @@ class MainActivity : Activity() {
                 usbManager.openDevice(driver.device)
 
             if (connection == null) {
-                showMessage("USB connection failed")
+                showMessage("اتصال USB برقرار نشد")
                 return
             }
 
@@ -446,7 +446,7 @@ class MainActivity : Activity() {
 
             ioManager?.start()
 
-            showMessage("FT232 connected")
+            showMessage("مبدل FT232 متصل شد")
 
         } catch (e: Exception) {
 
@@ -703,8 +703,8 @@ class Hmi(context: Context) : View(context) {
         p.color = white
         p.textSize = 16f
         p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        p.textAlign = Paint.Align.CENTER
-        c.drawText("SETTINGS", rect.centerX(), rect.centerY() + 5f, p)
+        p.textAlign = Paint.Align.Cورود
+        c.drawText("تنظیمات", rect.centerX(), rect.centerY() + 5f, p)
     }
 
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -844,7 +844,7 @@ class Hmi(context: Context) : View(context) {
                     "sans-serif",
                     Typeface.BOLD
                 )
-                p.textAlign = Paint.Align.CENTER
+                p.textAlign = Paint.Align.Cورود
 
                 val label =
                     if (degree > 0) "+$degree" else "$degree"
@@ -855,6 +855,71 @@ class Hmi(context: Context) : View(context) {
             degree -= step
         }
 
+        p.style = Paint.Style.FILL
+    }
+
+    // کمان چپ: صفر در بالا، مثبت سمت راست، منفی سمت چپ؛ ۱۰ درجه فاصله از پایین
+    private fun drawLeftArcTicks(c: Canvas, cx: Float, cy: Float, r: Float) {
+        for (value in -170..170 step 10) {
+            val angle = Math.toRadians((-90f + value).toDouble())
+            val outerR = r - 22f
+            val major = value % 30 == 0
+            val innerR = if (major) r - 43f else r - 32f
+            val x1 = cx + cos(angle).toFloat() * outerR
+            val y1 = cy + sin(angle).toFloat() * outerR
+            val x2 = cx + cos(angle).toFloat() * innerR
+            val y2 = cy + sin(angle).toFloat() * innerR
+            p.style = Paint.Style.STROKE
+            p.color = if (major) white else mute
+            p.strokeWidth = if (major) 2.7f else 1.4f
+            c.drawLine(x1, y1, x2, y2, p)
+            if (major) {
+                val labelR = r - 62f
+                val tx = cx + cos(angle).toFloat() * labelR
+                val ty = cy + sin(angle).toFloat() * labelR
+                p.style = Paint.Style.FILL
+                p.color = white
+                p.textSize = 15f
+                p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                p.textAlign = Paint.Align.CENTER
+                val label = if (value > 0) "+$value" else value.toString()
+                c.drawText(label, tx, ty + 5f, p)
+            }
+        }
+        p.style = Paint.Style.FILL
+    }
+
+    // مقياس نشانگر سمت چپ: صفر در بالا، مقادير مثبت در راست و منفي در چپ.
+    // از هر طرف در پايين، ۱۰ درجه بدون درجه‌بندي باقي مي‌ماند.
+    private fun drawLeftArcTicks(c: Canvas, cx: Float, cy: Float, r: Float) {
+        for (value in -170..170 step 10) {
+            val angle = Math.toRadians((-90f + value).toDouble())
+            val major = value % 30 == 0 || value == 0
+            val outerR = r - 22f
+            val innerR = if (major) r - 43f else r - 32f
+            val x1 = cx + cos(angle).toFloat() * outerR
+            val y1 = cy + sin(angle).toFloat() * outerR
+            val x2 = cx + cos(angle).toFloat() * innerR
+            val y2 = cy + sin(angle).toFloat() * innerR
+
+            p.style = Paint.Style.STROKE
+            p.color = if (major) white else mute
+            p.strokeWidth = if (major) 2.7f else 1.4f
+            c.drawLine(x1, y1, x2, y2, p)
+
+            if (major) {
+                val labelR = r - 62f
+                val tx = cx + cos(angle).toFloat() * labelR
+                val ty = cy + sin(angle).toFloat() * labelR
+                p.style = Paint.Style.FILL
+                p.color = white
+                p.textSize = 15f
+                p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                p.textAlign = Paint.Align.CENTER
+                val label = if (value > 0) "+$value" else value.toString()
+                c.drawText(label, tx, ty + 5f, p)
+            }
+        }
         p.style = Paint.Style.FILL
     }
 
@@ -880,16 +945,11 @@ class Hmi(context: Context) : View(context) {
         c.drawCircle(cx, cy, r - 17f, p)
         p.shader = null
 
-        drawTicks(c, cx, cy, r, 170, -180, 10)
+        drawLeftArcTicks(c, cx, cy, r)
 
         // تبديل زاويه 0..360 به بازه -180..180 براي عقربه
-        val needleDegree =
-            if (circularValue > 180f)
-                circularValue - 360f
-            else
-                circularValue
-
-        val angle = Math.toRadians(-needleDegree.toDouble())
+        val needleDegree = circularValue.coerceIn(-170f, 170f)
+        val angle = Math.toRadians((-90f + needleDegree).toDouble())
         val needleLength = r - 70f
 
         val nx = cx + cos(angle).toFloat() * needleLength
@@ -932,7 +992,7 @@ class Hmi(context: Context) : View(context) {
         val face = Path().apply {
             moveTo(cx, cy)
             lineTo(cx, cy - faceRadius)
-            arcTo(oval, -150f, 120f)
+            arcTo(oval, -90f, 120f)
             close()
         }
 
@@ -954,7 +1014,7 @@ class Hmi(context: Context) : View(context) {
         p.style = Paint.Style.STROKE
         p.strokeWidth = 1.6f
         p.color = Color.rgb(74, 94, 105)
-        c.drawArc(oval, -150f, 120f, false, p)
+        c.drawArc(oval, -90f, 120f, false, p)
         p.style = Paint.Style.FILL
     }
 
@@ -980,7 +1040,7 @@ class Hmi(context: Context) : View(context) {
             p.color = white
             p.textSize = 15f
             p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            p.textAlign = Paint.Align.CENTER
+            p.textAlign = Paint.Align.Cورود
             val label = if (value > 0) "+$value" else value.toString()
             c.drawText(label, tx, ty + 5f, p)
         }
@@ -993,13 +1053,13 @@ class Hmi(context: Context) : View(context) {
         cy: Float,
         r: Float
     ) {
-        draw3DBezel(c, cx, cy, r, -150f, 120f)
+        draw3DBezel(c, cx, cy, r, -90f, 120f)
 
-        drawRightArcTicks(c, cx, cy, r)
+        drawTicks(c, cx, cy, r, 90, -30, 10)
 
-        // صفر در بالاترين نقطه؛ مثبت در راست و منفي در چپ
-        val needleDegree = arcValue.coerceIn(-50f, 50f)
-        val angle = Math.toRadians((-90f + needleDegree).toDouble())
+        // رفتار قبلي نشانگر سمت راست بدون تغيير حفظ شده است.
+        val needleDegree = arcValue.coerceIn(-30f, 90f)
+        val angle = Math.toRadians(-needleDegree.toDouble())
         // Keep the pointer tip clearly inside the scale numbers.
         val needleLength = r - 92f
 
@@ -1059,7 +1119,7 @@ class Hmi(context: Context) : View(context) {
             "sans-serif",
             Typeface.BOLD
         )
-        p.textAlign = Paint.Align.CENTER
+        p.textAlign = Paint.Align.Cورود
 
         c.drawText(value.toInt().toString(), cx, cy + 8f, p)
     }
@@ -1137,7 +1197,7 @@ class Hmi(context: Context) : View(context) {
                 "sans-serif",
                 Typeface.BOLD
             )
-            p.textAlign = Paint.Align.CENTER
+            p.textAlign = Paint.Align.Cورود
 
             c.drawText(label, centerX, y + 4f, p)
         }
@@ -1145,7 +1205,7 @@ class Hmi(context: Context) : View(context) {
         p.style = Paint.Style.FILL
         p.color = blue
         p.textSize = 14f
-        p.textAlign = Paint.Align.CENTER
+        p.textAlign = Paint.Align.Cورود
         p.typeface = Typeface.create(
             "sans-serif",
             Typeface.BOLD
