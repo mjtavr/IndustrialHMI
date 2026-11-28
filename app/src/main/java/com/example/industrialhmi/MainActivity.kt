@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private var serialPort: UsbSerialPort? = null
     private var usbConnection: UsbDeviceConnection? = null
     private var ioManager: SerialInputOutputManager? = null
+    private var usbPermissionRequestPending = false
 
     private val permissionAction =
         "com.example.industrialhmi.USB_PERMISSION"
@@ -69,9 +70,9 @@ class MainActivity : Activity() {
         override fun onReceive(context: Context?, intent: Intent?) {
 
             if (intent?.action == permissionAction) {
-
+                usbPermissionRequestPending = false
                 val granted = intent.getBooleanExtra(
-                   "permission",
+                    UsbManager.EXTRA_PERMISSION_GRANTED,
                     false
                 )
 
@@ -88,6 +89,7 @@ class MainActivity : Activity() {
             }
 
             if (intent?.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                usbPermissionRequestPending = false
                 closeUsb()
             }
         }
@@ -356,7 +358,7 @@ class MainActivity : Activity() {
     // پيدا کردن FT232 و درخواست مجوز USB
     private fun connectUsb() {
 
-        if (serialPort != null) return
+        if (serialPort != null || usbPermissionRequestPending) return
 
         val drivers =
             UsbSerialProber.getDefaultProber()
@@ -389,6 +391,7 @@ class MainActivity : Activity() {
                 flags
             )
 
+            usbPermissionRequestPending = true
             usbManager.requestPermission(
                 device,
                 permissionIntent
@@ -674,9 +677,9 @@ class Hmi(context: Context) : View(context) {
 
         // Paint the right gauge face first so the left circular gauge remains
         // visually in front wherever the two display areas approach each other.
-        drawRightArcFace(canvas, 415f, 240f, 190f)
+        drawRightArcFace(canvas, 445f, 240f, 190f)
         circularGauge(canvas, 200f, 240f, 190f)
-        rightArcGauge(canvas, 415f, 240f, 190f)
+        rightArcGauge(canvas, 445f, 240f, 190f)
 
         drawLevelColumns(canvas)
         drawConnectionStatus(canvas)
@@ -720,36 +723,37 @@ class Hmi(context: Context) : View(context) {
     }
 
     private fun drawConnectionStatus(c: Canvas) {
-        val left = 320f
-        val top = 8f
-        val right = 510f
-        val bottom = 42f
+        // Compact USB status placed immediately beside the Settings button.
+        val left = 490f
+        val top = 426f
+        val right = 630f
+        val bottom = 466f
 
         p.style = Paint.Style.FILL
         p.color = Color.rgb(28, 41, 49)
-        c.drawRoundRect(left, top, right, bottom, 9f, 9f, p)
+        c.drawRoundRect(left, top, right, bottom, 8f, 8f, p)
 
         p.style = Paint.Style.STROKE
-        p.strokeWidth = 1.5f
+        p.strokeWidth = 1.3f
         p.color = Color.rgb(95, 117, 128)
-        c.drawRoundRect(left, top, right, bottom, 9f, 9f, p)
+        c.drawRoundRect(left, top, right, bottom, 8f, 8f, p)
 
         val ledColor = if (usbConnected)
             Color.rgb(45, 220, 115) else Color.rgb(235, 75, 65)
 
         p.style = Paint.Style.FILL
         p.color = Color.rgb(8, 14, 18)
-        c.drawCircle(342f, 25f, 9f, p)
+        c.drawCircle(508f, 446f, 8f, p)
         p.color = ledColor
-        c.drawCircle(342f, 25f, 5.5f, p)
+        c.drawCircle(508f, 446f, 5f, p)
 
         p.color = white
         p.textSize = 14f
         p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
         p.textAlign = Paint.Align.LEFT
         c.drawText(
-            if (usbConnected) "FT232  CONNECTED" else "FT232  DISCONNECTED",
-            358f, 30f, p
+            if (usbConnected) "متصل" else "قطع",
+            523f, 451f, p
         )
     }
 
