@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private var usbConnection: UsbDeviceConnection? = null
     private var ioManager: SerialInputOutputManager? = null
     private var usbPermissionRequestPending = false
+    private var usbReconnectTask: Runnable? = null
 
     private val permissionAction =
         "com.example.industrialhmi.USB_PERMISSION"
@@ -85,10 +86,14 @@ class MainActivity : Activity() {
             }
 
             if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-                connectUsb()
+                // A previous port object may still exist after an unnoticed disconnect.
+                closeUsb()
+                scheduleUsbReconnect(350L)
             }
 
             if (intent?.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                usbReconnectTask?.let { mainHandler.removeCallbacks(it) }
+                usbReconnectTask = null
                 usbPermissionRequestPending = false
                 closeUsb()
             }
@@ -145,6 +150,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        usbReconnectTask?.let { mainHandler.removeCallbacks(it) }
+        usbReconnectTask = null
         closeUsb()
 
         try {
@@ -355,6 +362,19 @@ class MainActivity : Activity() {
         showMessage(message)
     }
 
+    // Retry USB discovery after detach/attach or a serial I/O failure.
+    private fun scheduleUsbReconnect(delayMs: Long) {
+        usbReconnectTask?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            usbReconnectTask = null
+            if (!isFinishing && !isDestroyed) {
+                connectUsb()
+            }
+        }
+        usbReconnectTask = task
+        mainHandler.postDelayed(task, delayMs)
+    }
+
     // پيدا کردن FT232 و درخواست مجوز USB
     private fun connectUsb() {
 
@@ -414,7 +434,9 @@ class MainActivity : Activity() {
                 usbManager.openDevice(driver.device)
 
             if (connection == null) {
+                closeUsb()
                 showMessage("اتصال USB برقرار نشد")
+                scheduleUsbReconnect(1000L)
                 return
             }
 
@@ -442,7 +464,12 @@ class MainActivity : Activity() {
                     }
 
                     override fun onRunError(e: Exception) {
-                        showMessage("USB serial error: ${e.message}")
+                        // Do not leave a stale serialPort reference behind.
+                        mainHandler.post {
+                            closeUsb()
+                            showMessage("ارتباط USB قطع شد")
+                            scheduleUsbReconnect(1000L)
+                        }
                     }
                 }
             )
@@ -452,9 +479,9 @@ class MainActivity : Activity() {
             showMessage("مبدل FT232 متصل شد")
 
         } catch (e: Exception) {
-
             closeUsb()
             showMessage("USB error: ${e.message}")
+            scheduleUsbReconnect(1000L)
         }
     }
 
@@ -481,6 +508,10 @@ class MainActivity : Activity() {
         }
 
         usbConnection = null
+        usbPermissionRequestPending = false
+        synchronized(rxBuffer) {
+            rxBuffer.clear()
+        }
         if (::hmi.isInitialized) hmi.setUsbConnected(false)
     }
 
@@ -534,8 +565,14 @@ class MainActivity : Activity() {
                     continue
                 }
 
-                // استخراج مقادير علامت دار 16 بيتي
-                val hRaw = signed16(frame[6], frame[7])
+                // Horizontal angle supports both signed -180..+180 and
+                // unsigned legacy 0..360 encoding in the same 16-bit field.
+                val hWireRaw = (frame[6] shl 8) or frame[7]
+                val hRaw = when {
+                    hWireRaw <= 18000 -> hWireRaw
+                    hWireRaw <= 36000 -> hWireRaw - 36000
+                    else -> hWireRaw - 65536
+                }
                 val vRaw = signed16(frame[8], frame[9])
 
                 val water = frame[10]
@@ -543,7 +580,7 @@ class MainActivity : Activity() {
                 val status = frame[12]
 
                 // اعتبارسنجي داده ها
-                if (hRaw in 0..36000 &&
+                if (hRaw in -18000..18000 &&
                     vRaw in -9000..9000 &&
                     water in 0..100 &&
                     foam in 0..100) {
@@ -654,7 +691,7 @@ class Hmi(context: Context) : View(context) {
         water: Int,
         foam: Int
     ) {
-        circularValue = heading.coerceIn(0f, 360f)
+        circularValue = heading.coerceIn(-180f, 180f)
         arcValue = vertical.coerceIn(-50f, 50f)
         waterLevel = water.coerceIn(0, 100).toFloat()
         foamLevel = foam.coerceIn(0, 100).toFloat()
@@ -920,8 +957,8 @@ class Hmi(context: Context) : View(context) {
 
         drawLeftArcTicks(c, cx, cy, r)
 
-        // تبديل زاويه 0..360 به بازه -180..180 براي عقربه
-        val needleDegree = circularValue.coerceIn(-170f, 170f)
+        // Zero is at the top; positive values turn right and negative values left.
+        val needleDegree = circularValue.coerceIn(-180f, 180f)
         val angle = Math.toRadians((-90f + needleDegree).toDouble())
         val needleLength = r - 70f
 
