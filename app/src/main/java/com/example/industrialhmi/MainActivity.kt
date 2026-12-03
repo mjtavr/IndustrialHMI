@@ -692,7 +692,7 @@ class Hmi(context: Context) : View(context) {
         foam: Int
     ) {
         circularValue = heading.coerceIn(-180f, 180f)
-        arcValue = vertical.coerceIn(-50f, 50f)
+        arcValue = vertical.coerceIn(-30f, 90f)
         waterLevel = water.coerceIn(0, 100).toFloat()
         foamLevel = foam.coerceIn(0, 100).toFloat()
 
