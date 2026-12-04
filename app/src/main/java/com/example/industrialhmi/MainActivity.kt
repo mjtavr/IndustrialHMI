@@ -670,7 +670,7 @@ class Hmi(context: Context) : View(context) {
     }
 
     fun setNeedlesZero() {
-        circularValue = 0f
+        circularValue = 90f
         arcValue = 0f
         postInvalidate()
     }
