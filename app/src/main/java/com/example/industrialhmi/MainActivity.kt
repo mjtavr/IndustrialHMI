@@ -89,6 +89,10 @@ class MainActivity : Activity() {
                     false
                 )
 
+                logUartEvent(
+                    if (granted) "USB PERMISSION GRANTED"
+                    else "USB PERMISSION DENIED"
+                )
                 if (granted) {
                     connectUsb()
                 } else {
@@ -98,12 +102,22 @@ class MainActivity : Activity() {
             }
 
             if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+                val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                logUartEvent(
+                    "USB DEVICE ATTACHED" +
+                        (device?.let { " VID=${it.vendorId} PID=${it.productId} ID=${it.deviceId}" } ?: "")
+                )
                 // A previous port object may still exist after an unnoticed disconnect.
                 closeUsb()
                 scheduleUsbReconnect(350L)
             }
 
             if (intent?.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                logUartEvent(
+                    "USB DEVICE DETACHED" +
+                        (device?.let { " VID=${it.vendorId} PID=${it.productId} ID=${it.deviceId}" } ?: "")
+                )
                 usbReconnectTask?.let { mainHandler.removeCallbacks(it) }
                 usbReconnectTask = null
                 usbPermissionRequestPending = false
@@ -139,6 +153,7 @@ class MainActivity : Activity() {
         hmi.setUartMonitorClickListener { showUartMonitor() }
         setContentView(hmi)
         ensureDefaultPassword()
+        logUartEvent("APP STARTED")
 
         val filter = IntentFilter().apply {
             addAction(permissionAction)
@@ -159,6 +174,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        logUartEvent("APP RESUMED - USB discovery requested")
         connectUsb()
     }
 
@@ -241,6 +257,7 @@ class MainActivity : Activity() {
 
     private fun showUartMonitor() {
         if (uartMonitorDialog?.isShowing == true) return
+        logUartEvent("UART MONITOR OPENED")
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -308,6 +325,7 @@ class MainActivity : Activity() {
             .create()
         uartMonitorDialog = dialog
         dialog.setOnDismissListener {
+            logUartEvent("UART MONITOR CLOSED")
             uartMonitorDialog = null
             uartLogTextView = null
             uartLogScrollView = null
@@ -442,20 +460,27 @@ class MainActivity : Activity() {
     }
 
     private fun startZeroCalibration() {
+        logUartEvent("ZERO REQUEST STARTED")
         if (serialPort == null) {
+            logUartEvent("ZERO REQUEST ABORTED - serial port is not open")
             showMessage("ارتباط FT232 برقرار نیست")
             return
         }
-        if (zeroRequestPending) return
+        if (zeroRequestPending) {
+            logUartEvent("ZERO REQUEST IGNORED - another zero request is pending")
+            return
+        }
         zeroSequence = (zeroSequence + 1) and 0xFF
         zeroAttempt = 0
         zeroRequestPending = true
+        logUartEvent("ZERO REQUEST ACCEPTED seq=$zeroSequence")
         sendZeroCommandAttempt()
     }
 
     private fun sendZeroCommandAttempt() {
         val port = serialPort
         if (port == null) {
+            logUartEvent("ZERO TX ABORTED - serial port is null")
             finishZeroCalibration(false, "ارتباط USB قطع است")
             return
         }
@@ -475,9 +500,11 @@ class MainActivity : Activity() {
             frame[13] = (crc shr 8) and 0xFF
             frame[14] = crc and 0xFF
             val txBytes = ByteArray(frame.size) { frame[it].toByte() }
+            logUart("TX ATTEMPT", txBytes, "ZERO COMMAND seq=$zeroSequence attempt=$zeroAttempt/$MAX_ZERO_ATTEMPTS")
             port.write(txBytes, 1000)
-            logUart("TX", txBytes, "ZERO COMMAND seq=$zeroSequence")
+            logUartEvent("TX WRITE OK - ZERO COMMAND seq=$zeroSequence attempt=$zeroAttempt")
         } catch (e: Exception) {
+            logUartEvent("TX WRITE ERROR - ZERO COMMAND seq=$zeroSequence attempt=$zeroAttempt : ${e.javaClass.simpleName}: ${e.message}")
             finishZeroCalibration(false, "USB write error: ${e.message}")
             return
         }
@@ -485,9 +512,12 @@ class MainActivity : Activity() {
         zeroTimeoutTask?.let { mainHandler.removeCallbacks(it) }
         zeroTimeoutTask = Runnable {
             if (!zeroRequestPending) return@Runnable
+            logUartEvent("ZERO ACK TIMEOUT - seq=$zeroSequence attempt=$zeroAttempt/$MAX_ZERO_ATTEMPTS")
             if (zeroAttempt < MAX_ZERO_ATTEMPTS) {
+                logUartEvent("ZERO COMMAND RETRY")
                 sendZeroCommandAttempt()
             } else {
+                logUartEvent("ZERO COMMAND FAILED - no ACK after $MAX_ZERO_ATTEMPTS attempts")
                 finishZeroCalibration(false, "پس از ۳ تلاش پاسخی از میکرو دریافت نشد")
             }
         }
@@ -496,7 +526,10 @@ class MainActivity : Activity() {
     }
 
     private fun handleZeroAck(sequence: Int, status: Int) {
-        if (!zeroRequestPending || sequence != zeroSequence) return
+        if (!zeroRequestPending || sequence != zeroSequence) {
+            logUartEvent("UNMATCHED ACK seq=$sequence status=$status expected=$zeroSequence")
+            return
+        }
         if (status == ACK_OK) {
             finishZeroCalibration(true, "عقربه‌ها صفر شدند")
         } else {
@@ -505,6 +538,7 @@ class MainActivity : Activity() {
     }
 
     private fun finishZeroCalibration(success: Boolean, message: String) {
+        logUartEvent("ZERO RESULT - ${if (success) "SUCCESS" else "FAILED"} - $message")
         zeroRequestPending = false
         zeroTimeoutTask?.let { mainHandler.removeCallbacks(it) }
         zeroTimeoutTask = null
@@ -527,23 +561,37 @@ class MainActivity : Activity() {
 
     // پيدا کردن FT232 و درخواست مجوز USB
     private fun connectUsb() {
+        if (serialPort != null) return
+        if (usbPermissionRequestPending) {
+            logUartEvent("USB SCAN SKIPPED - permission request is pending")
+            return
+        }
 
-        if (serialPort != null || usbPermissionRequestPending) return
-
-        val drivers =
-            UsbSerialProber.getDefaultProber()
-                .findAllDrivers(usbManager)
-
-        if (drivers.isEmpty()) {
+        logUartEvent("USB SCAN STARTED")
+        val drivers = try {
+            UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
+        } catch (e: Exception) {
+            logUartEvent("USB SCAN ERROR - ${e.javaClass.simpleName}: ${e.message}")
             if (::hmi.isInitialized) hmi.setUsbConnected(false)
             return
         }
 
+        if (drivers.isEmpty()) {
+            logUartEvent("NO USB SERIAL DEVICE FOUND")
+            if (::hmi.isInitialized) hmi.setUsbConnected(false)
+            return
+        }
+
+        logUartEvent("USB SERIAL DEVICES FOUND: ${drivers.size}")
         val driver = drivers[0]
         val device = driver.device
+        logUartEvent(
+            "USB DEVICE SELECTED - ${driver.javaClass.simpleName} " +
+                "VID=${device.vendorId} PID=${device.productId} ID=${device.deviceId}"
+        )
 
         if (!usbManager.hasPermission(device)) {
-
+            logUartEvent("USB PERMISSION REQUESTED")
             val intent = Intent(permissionAction).apply {
                 setPackage(packageName)
             }
@@ -562,11 +610,14 @@ class MainActivity : Activity() {
             )
 
             usbPermissionRequestPending = true
-            usbManager.requestPermission(
-                device,
-                permissionIntent
-            )
-
+            try {
+                usbManager.requestPermission(device, permissionIntent)
+                logUartEvent("USB PERMISSION REQUEST SENT TO ANDROID")
+            } catch (e: Exception) {
+                usbPermissionRequestPending = false
+                logUartEvent("USB PERMISSION REQUEST ERROR - ${e.javaClass.simpleName}: ${e.message}")
+                showMessage("USB permission error: ${e.message}")
+            }
             return
         }
 
@@ -577,13 +628,13 @@ class MainActivity : Activity() {
     private fun openSerialPort(
         driver: com.hoho.android.usbserial.driver.UsbSerialDriver
     ) {
+        logUartEvent("OPENING SERIAL PORT")
 
         try {
-
-            val connection =
-                usbManager.openDevice(driver.device)
+            val connection = usbManager.openDevice(driver.device)
 
             if (connection == null) {
+                logUartEvent("USB OPEN FAILED - openDevice returned null")
                 closeUsb()
                 showMessage("اتصال USB برقرار نشد")
                 scheduleUsbReconnect(1000L)
@@ -593,6 +644,7 @@ class MainActivity : Activity() {
             val port = driver.ports[0]
 
             port.open(connection)
+            logUartEvent("SERIAL PORT OPENED")
 
             port.setParameters(
                 115200,
@@ -605,6 +657,7 @@ class MainActivity : Activity() {
             serialPort = port
             hmi.setUsbConnected(true)
             logUartEvent("USB CONNECTED - FT232 / 115200 8N1")
+            logUartEvent("SERIAL CONFIGURATION OK - 115200 baud, 8 data bits, no parity, 1 stop bit")
 
             ioManager = SerialInputOutputManager(
                 port,
@@ -615,6 +668,7 @@ class MainActivity : Activity() {
                     }
 
                     override fun onRunError(e: Exception) {
+                        logUartEvent("SERIAL IO ERROR - ${e.javaClass.simpleName}: ${e.message}")
                         // Do not leave a stale serialPort reference behind.
                         mainHandler.post {
                             closeUsb()
@@ -630,6 +684,7 @@ class MainActivity : Activity() {
             showMessage("مبدل FT232 متصل شد")
 
         } catch (e: Exception) {
+            logUartEvent("SERIAL PORT OPEN/CONFIG ERROR - ${e.javaClass.simpleName}: ${e.message}")
             closeUsb()
             showMessage("USB error: ${e.message}")
             scheduleUsbReconnect(1000L)
@@ -694,7 +749,10 @@ class MainActivity : Activity() {
                 if (rxBuffer[2] != 0x01 ||
                     (rxBuffer[3] != FRAME_TYPE_DATA && rxBuffer[3] != FRAME_TYPE_ACK) ||
                     rxBuffer[5] != 0x07) {
-
+                    logUartEvent(
+                        "RX INVALID FRAME HEADER/VERSION/TYPE/LENGTH - " +
+                            rxBuffer.take(6).joinToString(" ") { "%02X".format(it) }
+                    )
                     rxBuffer.removeAt(0)
                     continue
                 }
@@ -962,14 +1020,17 @@ class Hmi(context: Context) : View(context) {
         p.color = ledColor
         c.drawCircle(508f, 446f, 5f, p)
 
+        // The entire panel is a visible, tappable UART monitor button.
         p.color = white
         p.textSize = 14f
         p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        p.textAlign = Paint.Align.LEFT
-        c.drawText(
-            if (usbConnected) "متصل" else "قطع",
-            523f, 451f, p
-        )
+        p.textAlign = Paint.Align.CENTER
+        c.drawText("مانیتور", 574f, 442f, p)
+
+        p.color = if (usbConnected) Color.rgb(90, 235, 150) else Color.rgb(255, 145, 130)
+        p.textSize = 10f
+        p.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        c.drawText(if (usbConnected) "USB: متصل" else "USB: قطع", 574f, 457f, p)
     }
 
     private fun draw3DBezel(
