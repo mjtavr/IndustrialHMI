@@ -15,6 +15,10 @@ import android.content.pm.ActivityInfo
 import android.os.Build
 import android.widget.Toast
 import android.widget.EditText
+import android.widget.TextView
+import android.widget.ScrollView
+import android.widget.Button
+import android.widget.LinearLayout
 import android.text.InputType
 import android.app.AlertDialog
 import android.os.Handler
@@ -52,6 +56,14 @@ class MainActivity : Activity() {
     private var zeroAttempt = 0
     @Volatile private var zeroRequestPending = false
     private var zeroTimeoutTask: Runnable? = null
+
+    // UART monitor: keeps a rolling log even while its window is closed.
+    private val uartLogLines = ArrayList<String>()
+    private val uartLogLock = Any()
+    private var uartLogTextView: TextView? = null
+    private var uartLogScrollView: ScrollView? = null
+    private var uartMonitorDialog: AlertDialog? = null
+    private val MAX_UART_LOG_LINES = 500
 
     private companion object {
         const val FRAME_TYPE_DATA = 0x01
@@ -124,6 +136,7 @@ class MainActivity : Activity() {
 
         hmi = Hmi(this)
         hmi.setSettingsClickListener { showPasswordDialog() }
+        hmi.setUartMonitorClickListener { showUartMonitor() }
         setContentView(hmi)
         ensureDefaultPassword()
 
@@ -170,6 +183,141 @@ class MainActivity : Activity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
+    }
+
+    // ---------------- UART MONITOR ----------------
+
+    private fun uartHex(data: ByteArray): String =
+        data.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+
+    private fun logUartEvent(message: String) {
+        val timestamp = java.text.SimpleDateFormat(
+            "HH:mm:ss.SSS",
+            java.util.Locale.US
+        ).format(java.util.Date())
+        val line = "[$timestamp] $message"
+        synchronized(uartLogLock) {
+            uartLogLines.add(line)
+            while (uartLogLines.size > MAX_UART_LOG_LINES) {
+                uartLogLines.removeAt(0)
+            }
+        }
+        refreshUartMonitor()
+    }
+
+    private fun logUart(direction: String, data: ByteArray, description: String? = null) {
+        val timestamp = java.text.SimpleDateFormat(
+            "HH:mm:ss.SSS",
+            java.util.Locale.US
+        ).format(java.util.Date())
+        val suffix = if (description.isNullOrBlank()) "" else "  |  $description"
+        val line = "[$timestamp] [$direction] ${uartHex(data)}$suffix"
+        synchronized(uartLogLock) {
+            uartLogLines.add(line)
+            while (uartLogLines.size > MAX_UART_LOG_LINES) {
+                uartLogLines.removeAt(0)
+            }
+        }
+        refreshUartMonitor()
+    }
+
+    private fun refreshUartMonitor() {
+        if (uartLogTextView == null) return
+        val snapshot = synchronized(uartLogLock) {
+            uartLogLines.joinToString("\n")
+        }
+        runOnUiThread {
+            val currentView = uartLogTextView ?: return@runOnUiThread
+            currentView.text = if (snapshot.isEmpty()) {
+                "هنوز داده‌ای ثبت نشده است."
+            } else {
+                snapshot
+            }
+            uartLogScrollView?.post {
+                uartLogScrollView?.fullScroll(View.FOCUS_DOWN)
+            }
+        }
+    }
+
+    private fun showUartMonitor() {
+        if (uartMonitorDialog?.isShowing == true) return
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 14, 18, 10)
+            setBackgroundColor(Color.rgb(20, 30, 37))
+        }
+
+        val title = TextView(this).apply {
+            text = "UART Monitor  |  115200  8N1"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(4, 2, 4, 12)
+        }
+        root.addView(title)
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(8, 15, 20))
+            isFillViewport = true
+        }
+        val logView = TextView(this).apply {
+            setTextColor(Color.rgb(190, 225, 220))
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setPadding(10, 10, 10, 10)
+            text = synchronized(uartLogLock) {
+                if (uartLogLines.isEmpty()) "هنوز داده‌ای ثبت نشده است."
+                else uartLogLines.joinToString("\n")
+            }
+        }
+        scroll.addView(logView, ScrollView.LayoutParams(
+            ScrollView.LayoutParams.MATCH_PARENT,
+            ScrollView.LayoutParams.WRAP_CONTENT
+        ))
+        root.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.END
+        }
+        val clearButton = Button(this).apply {
+            text = "پاک کردن گزارش"
+            setOnClickListener {
+                synchronized(uartLogLock) { uartLogLines.clear() }
+                refreshUartMonitor()
+            }
+        }
+        val closeButton = Button(this).apply {
+            text = "بستن"
+            setOnClickListener { uartMonitorDialog?.dismiss() }
+        }
+        buttons.addView(clearButton)
+        buttons.addView(closeButton)
+        root.addView(buttons)
+
+        uartLogTextView = logView
+        uartLogScrollView = scroll
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        uartMonitorDialog = dialog
+        dialog.setOnDismissListener {
+            uartMonitorDialog = null
+            uartLogTextView = null
+            uartLogScrollView = null
+        }
+        dialog.show()
+        dialog.window?.setLayout(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT
+        )
+        refreshUartMonitor()
     }
 
     // ---------------- تنظیمات / PASSWORD ----------------
@@ -326,7 +474,9 @@ class MainActivity : Activity() {
             val crc = crc16(frame, 2, 11)
             frame[13] = (crc shr 8) and 0xFF
             frame[14] = crc and 0xFF
-            port.write(ByteArray(frame.size) { frame[it].toByte() }, 1000)
+            val txBytes = ByteArray(frame.size) { frame[it].toByte() }
+            port.write(txBytes, 1000)
+            logUart("TX", txBytes, "ZERO COMMAND seq=$zeroSequence")
         } catch (e: Exception) {
             finishZeroCalibration(false, "USB write error: ${e.message}")
             return
@@ -454,6 +604,7 @@ class MainActivity : Activity() {
             usbConnection = connection
             serialPort = port
             hmi.setUsbConnected(true)
+            logUartEvent("USB CONNECTED - FT232 / 115200 8N1")
 
             ioManager = SerialInputOutputManager(
                 port,
@@ -487,6 +638,9 @@ class MainActivity : Activity() {
 
     // بستن ارتباط
     private fun closeUsb() {
+        if (serialPort != null) {
+            logUartEvent("USB DISCONNECTED")
+        }
 
         try {
             ioManager?.stop()
@@ -517,6 +671,8 @@ class MainActivity : Activity() {
 
     // دريافت اطلاعات؛ ممکن است هر بار فقط بخشي از فريم برسد
     private fun parseIncoming(data: ByteArray) {
+        // Log the exact byte chunk delivered by the USB serial driver before parsing.
+        logUart("RX", data)
 
         synchronized(rxBuffer) {
 
@@ -554,12 +710,20 @@ class MainActivity : Activity() {
                     (frame[13] shl 8) or frame[14]
 
                 if (calculatedCrc != receivedCrc) {
+                    logUartEvent(
+                        "RX CRC ERROR: ${frame.joinToString(" ") { "%02X".format(it) }} " +
+                                "calc=%04X recv=%04X".format(calculatedCrc, receivedCrc)
+                    )
                     rxBuffer.removeAt(0)
                     continue
                 }
 
                 // پاسخ ACK فرمان صفر کردن عقربه ها
                 if (frame[3] == FRAME_TYPE_ACK) {
+                    logUartEvent(
+                        "RX ACK seq=${frame[4]} status=${frame[6]} " +
+                                if (frame[6] == ACK_OK) "(OK)" else "(ERROR)"
+                    )
                     handleZeroAck(frame[4], frame[6])
                     repeat(15) { rxBuffer.removeAt(0) }
                     continue
@@ -587,6 +751,11 @@ class MainActivity : Activity() {
 
                     val heading = hRaw / 100f
                     val vertical = vRaw / 100f
+                    logUartEvent(
+                        "RX DATA seq=${frame[4]} H=${"%.2f".format(java.util.Locale.US, heading)}° " +
+                                "V=${"%.2f".format(java.util.Locale.US, vertical)}° " +
+                                "WATER=$water% FOAM=$foam% STATUS=$status"
+                    )
 
                     runOnUiThread {
                         hmi.updateData(
@@ -664,9 +833,14 @@ class Hmi(context: Context) : View(context) {
 
     @Volatile private var usbConnected = false
     private var settingsClickListener: (() -> Unit)? = null
+    private var uartMonitorClickListener: (() -> Unit)? = null
 
     fun setSettingsClickListener(listener: () -> Unit) {
         settingsClickListener = listener
+    }
+
+    fun setUartMonitorClickListener(listener: () -> Unit) {
+        uartMonitorClickListener = listener
     }
 
     fun setNeedlesZero() {
@@ -753,6 +927,10 @@ class Hmi(context: Context) : View(context) {
             val y = event.y * 480f / height
             if (x in 350f..480f && y in 426f..466f) {
                 settingsClickListener?.invoke()
+                return true
+            }
+            if (x in 490f..630f && y in 426f..466f) {
+                uartMonitorClickListener?.invoke()
                 return true
             }
         }
