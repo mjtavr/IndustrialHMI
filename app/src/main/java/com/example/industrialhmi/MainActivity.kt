@@ -15,12 +15,11 @@ import android.os.Build
 import android.widget.Toast
 import android.widget.EditText
 import android.widget.TextView
-import android.widget.ScrollView
-import android.widget.Button
 import android.widget.LinearLayout
 import android.text.InputType
 import android.app.AlertDialog
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.util.Base64
 import java.security.MessageDigest
@@ -46,6 +45,15 @@ class MainActivity : Activity() {
     private var usbPermissionRequestPending = false
     private var usbReconnectTask: Runnable? = null
 
+    // ---- Link supervision (USB presence + data-flow watchdog) ----
+    // Incremented on every open/close so callbacks of an old SerialInputOutputManager
+    // can never close or feed a newer connection.
+    @Volatile private var portSession = 0
+    @Volatile private var lastValidFrameMs = 0L
+    @Volatile private var dataAlive = false
+    @Volatile private var reopenTried = false
+    private var watchdogTask: Runnable? = null
+
     private val permissionAction =
         "com.example.industrialhmi.USB_PERMISSION"
 
@@ -56,14 +64,6 @@ class MainActivity : Activity() {
     @Volatile private var zeroRequestPending = false
     private var zeroTimeoutTask: Runnable? = null
 
-    // UART monitor: keeps a rolling log even while its window is closed.
-    private val uartLogLines = ArrayList<String>()
-    private val uartLogLock = Any()
-    private var uartLogTextView: TextView? = null
-    private var uartLogScrollView: ScrollView? = null
-    private var uartMonitorDialog: AlertDialog? = null
-    private val MAX_UART_LOG_LINES = 500
-
     private companion object {
         const val FRAME_TYPE_DATA = 0x01
         const val FRAME_TYPE_COMMAND = 0x02
@@ -72,6 +72,12 @@ class MainActivity : Activity() {
         const val ACK_OK = 0x01
         const val ZERO_TIMEOUT_MS = 1000L
         const val MAX_ZERO_ATTEMPTS = 3
+        // No valid frame for this long => link is considered lost (LED turns amber).
+        // Keep it at >= 3x the period at which the Mega64 sends data frames.
+        const val DATA_TIMEOUT_MS = 3000L
+        // Still nothing after this long => close and re-open the USB port once.
+        const val REOPEN_AFTER_MS = 6000L
+        const val WATCHDOG_PERIOD_MS = 500L
         const val PREFS_NAME = "industrial_hmi_settings"
         const val PREF_PASSWORD_HASH = "password_hash"
         const val PREF_PASSWORD_SALT = "password_salt"
@@ -97,17 +103,103 @@ class MainActivity : Activity() {
             }
 
             if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-                // A previous port object may still exist after an unnoticed disconnect.
-                closeUsb()
+                val attached = usbDeviceFrom(intent)
+                val ours = serialPort?.driver?.device
+                // Same device node attached again while we still hold a port
+                // => we missed the detach, so the old port is stale.
+                if (ours != null && (attached == null || attached.deviceName == ours.deviceName)) {
+                    closeUsb()
+                } else {
+                    verifyPortStillPresent()
+                }
                 scheduleUsbReconnect(350L)
             }
 
             if (intent?.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
-                usbReconnectTask?.let { mainHandler.removeCallbacks(it) }
-                usbReconnectTask = null
-                usbPermissionRequestPending = false
-                closeUsb()
+                val detached = usbDeviceFrom(intent)
+                val ours = serialPort?.driver?.device
+                // Ignore the detach of an unrelated USB device.
+                if (ours == null || detached == null || detached.deviceName == ours.deviceName) {
+                    usbReconnectTask?.let { mainHandler.removeCallbacks(it) }
+                    usbReconnectTask = null
+                    usbPermissionRequestPending = false
+                    closeUsb()
+                }
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun usbDeviceFrom(intent: Intent): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        else
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+
+    /** Close the port if the USB device it belongs to is no longer enumerated. */
+    private fun verifyPortStillPresent() {
+        val ours = serialPort?.driver?.device ?: return
+        val stillThere = usbManager.deviceList.values.any { it.deviceName == ours.deviceName }
+        if (!stillThere) {
+            closeUsb()
+            scheduleUsbReconnect(500L)
+        }
+    }
+
+    // ---------------- LINK WATCHDOG ----------------
+
+    private fun startWatchdog() {
+        watchdogTask?.let { mainHandler.removeCallbacks(it) }
+        val task = object : Runnable {
+            override fun run() {
+                watchdogTick()
+                if (!isFinishing && !isDestroyed) {
+                    mainHandler.postDelayed(this, WATCHDOG_PERIOD_MS)
+                }
+            }
+        }
+        watchdogTask = task
+        mainHandler.postDelayed(task, WATCHDOG_PERIOD_MS)
+    }
+
+    private fun stopWatchdog() {
+        watchdogTask?.let { mainHandler.removeCallbacks(it) }
+        watchdogTask = null
+    }
+
+    private fun watchdogTick() {
+        if (serialPort == null) {
+            // Not connected: keep trying even if no ATTACHED broadcast arrives.
+            if (usbReconnectTask == null && !usbPermissionRequestPending) connectUsb()
+            return
+        }
+
+        verifyPortStillPresent()
+        if (serialPort == null) return
+
+        val silentMs = SystemClock.elapsedRealtime() - lastValidFrameMs
+
+        if (dataAlive && silentMs > DATA_TIMEOUT_MS) {
+            dataAlive = false
+            hmi.setDataAlive(false)
+        }
+
+        // USB node is present but silent for long: re-open the port once per outage
+        // (recovers a wedged FT232 / stale handle after a quick replug).
+        if (silentMs > REOPEN_AFTER_MS && !reopenTried) {
+            reopenTried = true
+            closeUsb()
+            scheduleUsbReconnect(300L)
+        }
+    }
+
+    /** Called (from the IO thread) for every frame that passed header + CRC checks. */
+    private fun markFrameAlive() {
+        lastValidFrameMs = SystemClock.elapsedRealtime()
+        reopenTried = false
+        if (!dataAlive) {
+            dataAlive = true
+            if (::hmi.isInitialized) hmi.setDataAlive(true)
         }
     }
 
@@ -135,7 +227,6 @@ class MainActivity : Activity() {
 
         hmi = Hmi(this)
         hmi.setSettingsClickListener { showPasswordDialog() }
-        hmi.setUartMonitorClickListener { showUartMonitor() }
         setContentView(hmi)
         ensureDefaultPassword()
 
@@ -158,10 +249,18 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        verifyPortStillPresent()
         connectUsb()
+        startWatchdog()
+    }
+
+    override fun onPause() {
+        stopWatchdog()
+        super.onPause()
     }
 
     override fun onDestroy() {
+        stopWatchdog()
         usbReconnectTask?.let { mainHandler.removeCallbacks(it) }
         usbReconnectTask = null
         closeUsb()
@@ -182,141 +281,6 @@ class MainActivity : Activity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
-    }
-
-    // ---------------- UART MONITOR ----------------
-
-    private fun uartHex(data: ByteArray): String =
-        data.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
-
-    private fun logUartEvent(message: String) {
-        val timestamp = java.text.SimpleDateFormat(
-            "HH:mm:ss.SSS",
-            java.util.Locale.US
-        ).format(java.util.Date())
-        val line = "[$timestamp] $message"
-        synchronized(uartLogLock) {
-            uartLogLines.add(line)
-            while (uartLogLines.size > MAX_UART_LOG_LINES) {
-                uartLogLines.removeAt(0)
-            }
-        }
-        refreshUartMonitor()
-    }
-
-    private fun logUart(direction: String, data: ByteArray, description: String? = null) {
-        val timestamp = java.text.SimpleDateFormat(
-            "HH:mm:ss.SSS",
-            java.util.Locale.US
-        ).format(java.util.Date())
-        val suffix = if (description.isNullOrBlank()) "" else "  |  $description"
-        val line = "[$timestamp] [$direction] ${uartHex(data)}$suffix"
-        synchronized(uartLogLock) {
-            uartLogLines.add(line)
-            while (uartLogLines.size > MAX_UART_LOG_LINES) {
-                uartLogLines.removeAt(0)
-            }
-        }
-        refreshUartMonitor()
-    }
-
-    private fun refreshUartMonitor() {
-        if (uartLogTextView == null) return
-        val snapshot = synchronized(uartLogLock) {
-            uartLogLines.joinToString("\n")
-        }
-        runOnUiThread {
-            val currentView = uartLogTextView ?: return@runOnUiThread
-            currentView.text = if (snapshot.isEmpty()) {
-                "هنوز داده‌ای ثبت نشده است."
-            } else {
-                snapshot
-            }
-            uartLogScrollView?.post {
-                uartLogScrollView?.fullScroll(View.FOCUS_DOWN)
-            }
-        }
-    }
-
-    private fun showUartMonitor() {
-        if (uartMonitorDialog?.isShowing == true) return
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(18, 14, 18, 10)
-            setBackgroundColor(Color.rgb(20, 30, 37))
-        }
-
-        val title = TextView(this).apply {
-            text = "UART Monitor  |  115200  8N1"
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(4, 2, 4, 12)
-        }
-        root.addView(title)
-
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.rgb(8, 15, 20))
-            isFillViewport = true
-        }
-        val logView = TextView(this).apply {
-            setTextColor(Color.rgb(190, 225, 220))
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setPadding(10, 10, 10, 10)
-            text = synchronized(uartLogLock) {
-                if (uartLogLines.isEmpty()) "هنوز داده‌ای ثبت نشده است."
-                else uartLogLines.joinToString("\n")
-            }
-        }
-        scroll.addView(logView, android.widget.FrameLayout.LayoutParams(
-            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
-        ))
-        root.addView(scroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            0,
-            1f
-        ))
-
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.END
-        }
-        val clearButton = Button(this).apply {
-            text = "پاک کردن گزارش"
-            setOnClickListener {
-                synchronized(uartLogLock) { uartLogLines.clear() }
-                refreshUartMonitor()
-            }
-        }
-        val closeButton = Button(this).apply {
-            text = "بستن"
-            setOnClickListener { uartMonitorDialog?.dismiss() }
-        }
-        buttons.addView(clearButton)
-        buttons.addView(closeButton)
-        root.addView(buttons)
-
-        uartLogTextView = logView
-        uartLogScrollView = scroll
-
-        val dialog = AlertDialog.Builder(this)
-            .setView(root)
-            .create()
-        uartMonitorDialog = dialog
-        dialog.setOnDismissListener {
-            uartMonitorDialog = null
-            uartLogTextView = null
-            uartLogScrollView = null
-        }
-        dialog.show()
-        dialog.window?.setLayout(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT
-        )
-        refreshUartMonitor()
     }
 
     // ---------------- تنظیمات / PASSWORD ----------------
@@ -475,9 +439,11 @@ class MainActivity : Activity() {
             frame[14] = crc and 0xFF
             val txBytes = ByteArray(frame.size) { frame[it].toByte() }
             port.write(txBytes, 1000)
-            logUart("TX", txBytes, "ZERO COMMAND seq=$zeroSequence")
         } catch (e: Exception) {
             finishZeroCalibration(false, "USB write error: ${e.message}")
+            // A failed write means the link is dead: drop it and reconnect.
+            closeUsb()
+            scheduleUsbReconnect(500L)
             return
         }
 
@@ -577,10 +543,11 @@ class MainActivity : Activity() {
         driver: com.hoho.android.usbserial.driver.UsbSerialDriver
     ) {
 
+        var connection: UsbDeviceConnection? = null
+
         try {
 
-            val connection =
-                usbManager.openDevice(driver.device)
+            connection = usbManager.openDevice(driver.device)
 
             if (connection == null) {
                 closeUsb()
@@ -600,22 +567,35 @@ class MainActivity : Activity() {
                 UsbSerialPort.PARITY_NONE
             )
 
+            // Drop anything left in the FT232 buffers from before the reconnect.
+            try {
+                port.purgeHwBuffers(true, true)
+            } catch (_: Exception) {
+            }
+
+            val session = ++portSession
+            synchronized(rxBuffer) { rxBuffer.clear() }
+
             usbConnection = connection
             serialPort = port
+            lastValidFrameMs = SystemClock.elapsedRealtime()
+            dataAlive = false
+            hmi.setDataAlive(false)
             hmi.setUsbConnected(true)
-            logUartEvent("USB CONNECTED - FT232 / 115200 8N1")
 
             ioManager = SerialInputOutputManager(
                 port,
                 object : SerialInputOutputManager.Listener {
 
                     override fun onNewData(data: ByteArray) {
+                        if (session != portSession) return   // stale manager
                         parseIncoming(data)
                     }
 
                     override fun onRunError(e: Exception) {
-                        // Do not leave a stale serialPort reference behind.
                         mainHandler.post {
+                            // Ignore errors of an old connection.
+                            if (session != portSession) return@post
                             closeUsb()
                             showMessage("ارتباط USB قطع شد")
                             scheduleUsbReconnect(1000L)
@@ -629,6 +609,10 @@ class MainActivity : Activity() {
             showMessage("مبدل FT232 متصل شد")
 
         } catch (e: Exception) {
+            try {
+                connection?.close()
+            } catch (_: Exception) {
+            }
             closeUsb()
             showMessage("USB error: ${e.message}")
             scheduleUsbReconnect(1000L)
@@ -637,10 +621,8 @@ class MainActivity : Activity() {
 
     // بستن ارتباط
     private fun closeUsb() {
-        if (serialPort != null) {
-            logUartEvent("USB DISCONNECTED")
-        }
-
+        portSession++            // invalidate callbacks of the old connection
+        dataAlive = false
         try {
             ioManager?.stop()
         } catch (_: Exception) {
@@ -665,13 +647,15 @@ class MainActivity : Activity() {
         synchronized(rxBuffer) {
             rxBuffer.clear()
         }
-        if (::hmi.isInitialized) hmi.setUsbConnected(false)
+        if (::hmi.isInitialized) {
+            hmi.setDataAlive(false)
+            hmi.setUsbConnected(false)
+        }
     }
 
     // دريافت اطلاعات؛ ممکن است هر بار فقط بخشي از فريم برسد
     private fun parseIncoming(data: ByteArray) {
         // Log the exact byte chunk delivered by the USB serial driver before parsing.
-        logUart("RX", data)
 
         synchronized(rxBuffer) {
 
@@ -709,20 +693,15 @@ class MainActivity : Activity() {
                     (frame[13] shl 8) or frame[14]
 
                 if (calculatedCrc != receivedCrc) {
-                    logUartEvent(
-                        "RX CRC ERROR: ${frame.joinToString(" ") { "%02X".format(it) }} " +
-                                "calc=%04X recv=%04X".format(calculatedCrc, receivedCrc)
-                    )
                     rxBuffer.removeAt(0)
                     continue
                 }
 
+                // A frame with valid header + CRC proves the Mega64 is alive.
+                markFrameAlive()
+
                 // پاسخ ACK فرمان صفر کردن عقربه ها
                 if (frame[3] == FRAME_TYPE_ACK) {
-                    logUartEvent(
-                        "RX ACK seq=${frame[4]} status=${frame[6]} " +
-                                if (frame[6] == ACK_OK) "(OK)" else "(ERROR)"
-                    )
                     handleZeroAck(frame[4], frame[6])
                     repeat(15) { rxBuffer.removeAt(0) }
                     continue
@@ -750,11 +729,6 @@ class MainActivity : Activity() {
 
                     val heading = hRaw / 100f
                     val vertical = vRaw / 100f
-                    logUartEvent(
-                        "RX DATA seq=${frame[4]} H=${"%.2f".format(java.util.Locale.US, heading)}° " +
-                                "V=${"%.2f".format(java.util.Locale.US, vertical)}° " +
-                                "WATER=$water% FOAM=$foam% STATUS=$status"
-                    )
 
                     runOnUiThread {
                         hmi.updateData(
@@ -832,14 +806,9 @@ class Hmi(context: Context) : View(context) {
 
     @Volatile private var usbConnected = false
     private var settingsClickListener: (() -> Unit)? = null
-    private var uartMonitorClickListener: (() -> Unit)? = null
 
     fun setSettingsClickListener(listener: () -> Unit) {
         settingsClickListener = listener
-    }
-
-    fun setUartMonitorClickListener(listener: () -> Unit) {
-        uartMonitorClickListener = listener
     }
 
     fun setNeedlesZero() {
@@ -848,8 +817,17 @@ class Hmi(context: Context) : View(context) {
         postInvalidate()
     }
 
+    @Volatile private var dataAlive = false
+
     fun setUsbConnected(connected: Boolean) {
         usbConnected = connected
+        if (!connected) dataAlive = false
+        postInvalidate()
+    }
+
+    /** true = valid frames are arriving; false = USB present but Mega64 silent. */
+    fun setDataAlive(alive: Boolean) {
+        dataAlive = alive
         postInvalidate()
     }
 
@@ -928,10 +906,6 @@ class Hmi(context: Context) : View(context) {
                 settingsClickListener?.invoke()
                 return true
             }
-            if (x in 490f..630f && y in 426f..466f) {
-                uartMonitorClickListener?.invoke()
-                return true
-            }
         }
         return true
     }
@@ -952,8 +926,12 @@ class Hmi(context: Context) : View(context) {
         p.color = Color.rgb(95, 117, 128)
         c.drawRoundRect(left, top, right, bottom, 8f, 8f, p)
 
-        val ledColor = if (usbConnected)
-            Color.rgb(45, 220, 115) else Color.rgb(235, 75, 65)
+        // green = USB + data, amber = USB but no data from Mega64, red = no USB
+        val ledColor = when {
+            usbConnected && dataAlive -> Color.rgb(45, 220, 115)
+            usbConnected -> Color.rgb(255, 184, 40)
+            else -> Color.rgb(235, 75, 65)
+        }
 
         p.style = Paint.Style.FILL
         p.color = Color.rgb(8, 14, 18)
@@ -966,7 +944,11 @@ class Hmi(context: Context) : View(context) {
         p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
         p.textAlign = Paint.Align.LEFT
         c.drawText(
-            if (usbConnected) "متصل" else "قطع",
+            when {
+                usbConnected && dataAlive -> "متصل"
+                usbConnected -> "بدون داده"
+                else -> "قطع"
+            },
             523f, 451f, p
         )
     }
